@@ -2,6 +2,8 @@
 #include "compat/NativeBridge.h"
 #include "ui/Ui.h"
 #include "modmenu/ModMenuBinding.h"
+#include "workspace/Service.h"
+#include "ui/WorkspaceView.h"
 #include <iostream>
 
 namespace fixture {
@@ -26,6 +28,7 @@ DWORD windowProcess(HWND, DWORD* pid) {
 #undef GetAsyncKeyState
 #undef GetForegroundWindow
 #undef GetWindowThreadProcessId
+#include "../src/ui/WorkspaceView.cpp"
 
 namespace modmenu::compat {
 bool installNativeBridge() {
@@ -253,6 +256,84 @@ int main() {
     check(ui::gOpen && !ui::gNativeOpen, "later generic open replaces a queued native origin");
     ui::requestClose();
     ui::prepareFrame(900, 760);
+    // Exercise the real frame preparation and Workspace lifecycle together.
+    fixture::native = true;
+    fixture::foreground = true;
+    settings().hotkey = VK_F8;
+    settings().hotkeyModifiers = 0;
+    fixture::physicalKeys[VK_F8] = true;
+    check(ui::handleWindowMessage(WM_KEYDOWN, VK_F8, 0), "world hotkey can launch Workspace host");
+    ui::prepareFrame(900, 760);
+    fixture::physicalKeys = {};
+    ui::gState.view = ui::View::Workspace;
+    ui::gState.configMod = "FocusFixture";
+    auto session = workspace::service().registerProvider(
+        R"({"schemaVersion":1,"plugin":{"id":"FocusFixture","entry":"Focus.dll","versions":["1"]},"pages":[{"id":"jobs","label":"Jobs","controls":[{"id":"status","type":"status","label":"Status"}]}]})",
+        "FocusFixture", "Focus.dll", "1");
+    ModInfo mod;
+    mod.name = "FocusFixture";
+    mod.loaded = true;
+    auto adapter = std::make_shared<Adapter>();
+    adapter->workspace = workspace::parseEntry(
+        R"({"workspace":{"version":1,"entries":[{"id":"jobs","type":"page","target":"jobs","label":"Jobs"}]}})");
+    mod.adapter = adapter;
+    check(session && ui::workspaces::open(mod),
+          "loaded opt-in workspace opens from a native-ready world hotkey menu");
+    ui::prepareFrame(900, 760);
+    ui::workspaces::model.page = "jobs";
+    ui::workspaces::model.scroll["jobs"] = 24;
+    ui::workspaces::model.committed["name"] = "Saved";
+    ui::workspaces::model.text["name"] = "Unfinished";
+    ui::workspaces::model.editing = "name";
+    ui::notifyFocusLost();
+    fixture::foreground = false;
+    ui::prepareFrame(900, 760);
+    check(ui::gOpen && ui::gState.view == ui::View::Workspace && !ui::acceptsUiInput(),
+          "real frame retains workspace while unfocused");
+    check(ui::workspaces::model.text["name"] == "Saved" && ui::workspaces::model.page == "jobs" &&
+              ui::workspaces::model.scroll["jobs"] == 24,
+          "real blur cancels unfinished edit and retains page scroll");
+    fixture::foreground = true;
+    fixture::physicalKeys['K'] = true;
+    ui::prepareFrame(900, 760);
+    check(!ui::acceptsUiInput(), "real frame gates held input after focus recovery");
+    fixture::physicalKeys['K'] = false;
+    ui::prepareFrame(900, 760);
+    check(ui::gOpen && ui::gState.view == ui::View::Workspace && ui::acceptsUiInput(),
+          "real frame restores original workspace after release");
+    fixture::native = true;
+    fixture::observed = {true, true, 1, 100};
+    ui::prepareFrame(900, 760);
+    fixture::observed.identity = 101;
+    ui::prepareFrame(900, 760);
+    fixture::observed = {false, false, 0, 0};
+    ui::prepareFrame(900, 760);
+    check(ui::gOpen && ui::gState.view == ui::View::Workspace && ui::acceptsUiInput() &&
+              ui::workspaces::model.page == "jobs" && ui::workspaces::model.scroll["jobs"] == 24,
+          "hotkey Workspace retains its page across native scene and identity changes");
+    ui::requestClose();
+    ui::prepareFrame(900, 760);
+    fixture::observed = {true, true, 1, 100};
+    ui::requestNativeOpen(fixture::observed);
+    ui::prepareFrame(900, 760);
+    ui::gState.view = ui::View::Workspace;
+    ui::gState.configMod = "FocusFixture";
+    check(ui::workspaces::open(mod), "native-button menu can launch its provider Workspace");
+    ui::prepareFrame(900, 760);
+    fixture::observed.identity = 101;
+    ui::prepareFrame(900, 760);
+    check(!ui::gOpen && ui::gState.view == ui::View::List,
+          "native-button Workspace closes when its captured origin changes");
+    ui::requestOpen();
+    ui::prepareFrame(900, 760);
+    ui::gState.view = ui::View::Workspace;
+    ui::gState.configMod = "FocusFixture";
+    check(ui::workspaces::open(mod), "generic Workspace can reopen after native origin invalidation");
+    workspace::service().unregisterProvider(session);
+    ui::prepareFrame(900, 760);
+    ui::prepareFrame(900, 760);
+    check(!ui::gOpen && ui::gState.view == ui::View::List,
+          "provider-session removal still closes a generic Workspace");
     ImGui::DestroyContext();
     std::cout << "Production menu input checks: " << checks << ", failures: " << failures << '\n';
     return failures ? 1 : 0;
