@@ -55,6 +55,10 @@ struct Requests {
     bool        open = false, close = false, toggle = false, rescan = false;
     std::string selectMod;
     bool        openConfig = false;
+#ifdef _WIN32
+    bool        nativeOpen = false;
+    compat::Observation nativeOrigin{};
+#endif
 };
 std::mutex        gRequestMutex;
 Requests          gRequests;
@@ -66,6 +70,7 @@ std::atomic<bool> gTextInput{false};
 enum class View { List, Config, Json, Legacy };
 #ifdef _WIN32
 compat::Admission gAdmission;
+std::atomic<bool> gNativeOpen{false};
 std::atomic<bool> gInputActive{false};
 std::atomic<std::uintptr_t> gOriginIdentity{};
 std::atomic<unsigned> gOriginScene{};
@@ -83,7 +88,8 @@ bool foregroundProcess() {
 
 bool ownsNativeOrigin() {
     auto observation = compat::nativeObservation();
-    return observation.eligible && observation.foreground && observation.identity == gOriginIdentity &&
+    return compat::nativeReady() && observation.eligible && observation.foreground &&
+           observation.identity == gOriginIdentity &&
            observation.scene == gOriginScene;
 }
 #endif
@@ -1184,12 +1190,35 @@ void applyRequests() {
         gRequests = {};
         gPending  = false;
     }
+#ifdef _WIN32
+    // A native button request may arrive after its screen has already changed.
+    // Generic/API/hotkey requests never acquire a native scene prerequisite.
+    if (r.nativeOpen) {
+        auto current = compat::nativeObservation();
+        if (!compat::nativeReady() || !foregroundProcess() || !current.eligible || !current.foreground ||
+            !current.scene || !current.identity || current.scene != r.nativeOrigin.scene ||
+            current.identity != r.nativeOrigin.identity)
+            r.open = false;
+    }
+#endif
     bool wasOpen = gOpen;
     bool open    = wasOpen;
     if (r.toggle) open = !open;
     if (r.open) open = true;
     if (r.close) open = false;
     if (open && !wasOpen) {
+#ifdef _WIN32
+        gAdmission.close();
+        gOriginIdentity = 0;
+        gOriginScene = 0;
+        if (r.nativeOpen) {
+            gAdmission.observe(r.nativeOrigin);
+            gAdmission.open();
+            gOriginIdentity = r.nativeOrigin.identity;
+            gOriginScene = r.nativeOrigin.scene;
+        }
+        gNativeOpen = r.nativeOpen;
+#endif
         ModRegistry::instance().rescan();
         LipCatalog::instance().loadAsync();
         if (settings().checkUpdatesOnOpen && !gState.checkedUpdatesThisSession) {
@@ -1215,6 +1244,14 @@ void applyRequests() {
         gTextInput = false;
     }
     gOpen = open;
+#ifdef _WIN32
+    if (!open) {
+        gNativeOpen = false;
+        gAdmission.close();
+        gOriginIdentity = 0;
+        gOriginScene = 0;
+    }
+#endif
 }
 
 void drawHeader(ImVec2 min, float width, float height, char const* titleText, bool showBack,
@@ -1423,8 +1460,26 @@ void requestOpen(std::string mod, bool openConfig) {
     gRequests.close      = false;
     gRequests.selectMod  = std::move(mod);
     gRequests.openConfig = openConfig;
+#ifdef _WIN32
+    gRequests.nativeOpen = false;
+#endif
     gPending             = true;
 }
+#ifdef _WIN32
+void requestNativeOpen(compat::Observation origin) {
+    if (!origin.eligible || !origin.foreground || !origin.scene || !origin.identity)
+        return;
+    std::lock_guard lock(gRequestMutex);
+    gRequests.open = true;
+    gRequests.close = false;
+    gRequests.toggle = false;
+    gRequests.selectMod.clear();
+    gRequests.openConfig = false;
+    gRequests.nativeOpen = true;
+    gRequests.nativeOrigin = origin;
+    gPending = true;
+}
+#endif
 void requestClose(char const* reason) {
     log::info("menu close requested ({})", reason);
     std::lock_guard lock(gRequestMutex);
@@ -1436,6 +1491,9 @@ void requestToggle(char const* reason) {
     log::info("menu toggle requested ({})", reason);
     std::lock_guard lock(gRequestMutex);
     gRequests.toggle = !gRequests.toggle;
+#ifdef _WIN32
+    gRequests.nativeOpen = false;
+#endif
     gPending         = true;
 }
 void requestRescan() {
@@ -1457,12 +1515,16 @@ void setPlatformScale(float scale) { gPlatformScale = scale; }
 
 bool prepareFrame(float width, float height) {
 #ifdef _WIN32
-    auto observation = compat::nativeObservation();
-    bool native = compat::nativeReady();
-    bool retained = gAdmission.retained();
-    bool admitted = native ? gAdmission.observe(observation) : foregroundProcess();
-    if (native && retained && !gAdmission.retained() && gOpen)
-        requestClose("native origin changed");
+    bool admitted = foregroundProcess();
+    if (gNativeOpen && gOpen) {
+        if (compat::nativeReady())
+            gAdmission.observe(compat::nativeObservation());
+        else
+            gAdmission.close();
+        if (!gAdmission.retained())
+            requestClose("native origin changed");
+        admitted = admitted && gAdmission.visible();
+    }
     if (gFocusLost.exchange(false) || (!admitted && gInputActive.load())) {
         gInputActive = false;
         gReleaseGate.suspend();
@@ -1473,34 +1535,18 @@ bool prepareFrame(float width, float height) {
         ImGui::ClearActiveID();
         ImGui::ClosePopupsExceptModals();
     }
-    if (native && !observation.eligible && gOpen)
-        requestClose("native scene invalid");
 #endif
     applyRequests();
 #ifdef _WIN32
-    if (native && gOpen && !gAdmission.retained()) {
-        if (admitted)
-            gAdmission.open();
-        else
-            requestClose("native admission refused");
-    }
-    if (!gOpen)
-        gAdmission.close();
+    // Re-evaluate after applying an opening request: only native-button menus
+    // follow the captured screen. Hotkey/API menus retain upstream behavior.
+    admitted = foregroundProcess() && (!gNativeOpen || gAdmission.visible());
     binding::Snapshot keys{};
     for (unsigned key = 1; key < keys.size(); ++key)
         keys[key] = (GetAsyncKeyState(int(key)) & 0x8000) != 0;
-    if (!native)
-        admitted = foregroundProcess();
     if (admitted)
         admitted = gReleaseGate.allow(keys);
     gInputActive = gOpen && admitted;
-    if (native && gOpen && gAdmission.retained()) {
-        gOriginIdentity = observation.identity;
-        gOriginScene = observation.scene;
-    } else {
-        gOriginIdentity = 0;
-        gOriginScene = 0;
-    }
     pollInputRelease();
 #endif
     icons::pump();
@@ -1634,11 +1680,6 @@ bool handleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (!foregroundProcess())
         return false;
-    if (compat::nativeReady()) {
-        auto observation = compat::nativeObservation();
-        if (!observation.eligible || !observation.foreground)
-            return false;
-    }
 
     if (legacy::capturing())
         return false;
@@ -1677,7 +1718,7 @@ bool blocksGameInput() {
 #ifdef _WIN32
     if (overlay::graphicsFaulted() || gFocusLost || !foregroundProcess())
         return false;
-    if (compat::nativeReady())
+    if (gNativeOpen)
         return ownsNativeOrigin();
 #endif
     return true;
@@ -1686,7 +1727,7 @@ bool acceptsUiInput() {
 #ifdef _WIN32
     if (!gInputActive || overlay::graphicsFaulted() || !foregroundProcess())
         return false;
-    if (compat::nativeReady() && !ownsNativeOrigin())
+    if (gNativeOpen && !ownsNativeOrigin())
         return false;
 #endif
     return gOpen && !gFocusLost;

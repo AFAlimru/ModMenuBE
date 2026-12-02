@@ -77,7 +77,7 @@ bool isOpen() {
 bool blocksGameInput() {
     return false;
 }
-void requestOpen(std::string, bool) {}
+void requestNativeOpen(modmenu::compat::Observation) {}
 } // namespace modmenu::ui
 namespace fixture {
 std::string const source =

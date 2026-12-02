@@ -7,8 +7,8 @@
 Optional Windows Bedrock JSON UI integration:
 the pack draws and places a button; ModMenu handles its explicit click. No
 LeviLamina, server protocol, scripts, DLL callbacks or native offsets are needed
-in a pack. The normal ModMenu shortcut remains available in allowed scenes;
-automatic vanilla entry insertion keeps its existing layout and layer checks.
+in a pack. The normal ModMenu shortcut remains available in any foreground game
+screen; automatic vanilla entry insertion keeps its existing layout and layer checks.
 Existing settings APIs are unchanged.
 
 ### Button event
@@ -120,7 +120,8 @@ testing; offline checks alone are not acceptance.
 
 Windows 材質包使用基岩版 JSON UI 繪製及安排按鈕，
 使用者點擊後，由 ModMenu 開啟既有 Mods 頁面。不需要 LeviLamina、服務端協定、
-腳本或原生位址；其他插件的設定介面保持相容。
+腳本或原生位址；其他插件的設定介面保持相容。原有快捷鍵仍可在任何前景遊戲畫面
+開啟 ModMenu，不受材質包按鈕的原生場景限制。
 
 ### 接入方法
 

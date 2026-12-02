@@ -618,7 +618,7 @@ unsigned controllerHook(void* controller, void const* event) {
                     o.identity == reinterpret_cast<std::uintptr_t>(eventScene) &&
                     Read<void*>(view, profile->Layout().viewController) == controller) {
                     if (b[17] == 1 && b[16] != 1 && !ui::isOpen()) {
-                        ui::requestOpen({}, false);
+                        ui::requestNativeOpen(o);
                         return 40;
                     }
                     return 32;

@@ -5,13 +5,18 @@ not depend on this extension. Exact native admission runs on a separate worker.
 An unsupported image, failed installation or pending MouseTweaks dependency
 disables the native entry only. It cannot stop overlay initialization.
 
-When admitted, native observation restricts the entry and menu input to the
-verified foreground main/pause scene and its original identity. Temporary focus
-loss clears presses, drag state and key capture, retains the page, and requires
-physical inputs to be released before resuming. A different/invalid origin
-closes the page. Without native admission the upstream general overlay remains
-available; this fallback makes no claim to know a Bedrock scene's identity.
-The user's game-input blocking preference remains effective in both paths.
+Native scene admission applies only to the native Mods button (including the
+resource-pack event). Its queued request carries the exact main/pause origin;
+the render thread validates it again, and a different/invalid origin closes
+that button-opened menu. Hotkey and public API opening remain available in any
+foreground game screen, including the world, regardless of native readiness or
+scene eligibility. Their menus are not closed when the native scene changes.
+
+Both paths retain foreground checks, clear presses/drag/capture on focus loss,
+and require physical inputs to be released before resuming. The user's
+game-input blocking preference remains effective. Without native admission the
+upstream general overlay remains available; this fallback makes no claim to
+know a Bedrock scene's identity.
 
 ## Provenance and boundary
 

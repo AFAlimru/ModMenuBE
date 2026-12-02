@@ -38,7 +38,7 @@ void WINAPI wait(DWORD duration) {
 namespace modmenu::ui {
 bool isOpen() { return false; }
 bool blocksGameInput() { return false; }
-void requestOpen(std::string, bool) {}
+void requestNativeOpen(modmenu::compat::Observation) {}
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3) {
