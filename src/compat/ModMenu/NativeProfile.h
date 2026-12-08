@@ -20,7 +20,7 @@ NativeLayout const* LayoutFor(GameBuild) noexcept;
 std::uint32_t ResolveNativeRva(GameBuild, std::uint32_t) noexcept;
 bool AcceptedIdentity(ImageIdentity const&) noexcept;
 bool MatchEntry(std::span<std::byte const>, std::span<std::byte const>) noexcept;
-bool VerifyFile(std::span<std::byte const>) noexcept;
+bool VerifyFile(std::span<std::byte const>, GameBuild* verifiedBuild = nullptr) noexcept;
 bool VerifyLoadedHeaders(std::span<std::byte const>, std::span<std::byte const>, std::uintptr_t) noexcept;
 enum class ProfileFailure {
     None,

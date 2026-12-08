@@ -40,6 +40,7 @@ constexpr NativeLayout layout45{1480, 416, 960, 376, 384, 1736, 1544, 72, 56, 11
 constexpr NativeLayout layout60{1512, 456,  968, 416, 424, 1728, 1536, 80, 64,
                                 1152, 1157, 828, 832, 144, 160,  112,  117};
 #include "NativeCompatibility.inl"
+#include "NativeGame60.inl"
 BuildDescriptor const* Descriptor(GameBuild build) {
     for (auto const& d : builds)
         if (d.build == build)
@@ -104,6 +105,98 @@ IMAGE_NT_HEADERS64 const* Headers(std::span<std::byte const> data, std::uintptr_
                nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
     return end <= data.size() ? nt : nullptr;
 }
+// Compatibility admission, not authentication of loader code or a sandbox.
+// Only the reviewed game's eight original sections grant RVA/layout authority.
+bool VerifyGame60(std::span<std::byte const> data, IMAGE_NT_HEADERS64 const& nt,
+                  BuildDescriptor const& d) {
+    constexpr std::uint64_t gameEnd = 0x1383B000, rawEnd = 0x134CF000;
+    constexpr std::uint64_t extensionLimit = 16 * 1024 * 1024;
+    auto const& file = nt.FileHeader;
+    auto const& opt = nt.OptionalHeader;
+    auto sections = IMAGE_FIRST_SECTION(&nt);
+    if (file.Machine != IMAGE_FILE_MACHINE_AMD64 || file.TimeDateStamp != 0x6AD79EE4 ||
+        file.Characteristics != gameCharacteristics60 || file.PointerToSymbolTable || file.NumberOfSymbols ||
+        file.NumberOfSections < std::size(gameSections60) || opt.SizeOfHeaders != 0x400 ||
+        reinterpret_cast<std::byte const*>(sections + file.NumberOfSections) > data.data() + opt.SizeOfHeaders ||
+        data.size() < rawEnd || data.size() > rawEnd + extensionLimit ||
+        (opt.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI && opt.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI))
+        return false;
+    // All remaining fixed optional-header fields, including original entrypoint,
+    // alignments, flags, image base and directory count, retain their authority.
+    auto fixed = opt;
+    fixed.SizeOfCode = fixed.SizeOfInitializedData = fixed.SizeOfUninitializedData = 0;
+    fixed.SizeOfImage = fixed.CheckSum = 0;
+    fixed.Subsystem = IMAGE_SUBSYSTEM_WINDOWS_GUI;
+    if (!Hash(std::as_bytes(std::span(&fixed, 1)).first(112),
+              "C88F80B35B00E766A7E6389D98FA3459B5A93DF357E82A47E579621B029C7E95") ||
+        opt.SizeOfCode > opt.SizeOfImage || opt.SizeOfInitializedData > opt.SizeOfImage ||
+        opt.SizeOfUninitializedData > opt.SizeOfImage)
+        return false;
+    for (unsigned i = 0; i < std::size(gameSections60); ++i) {
+        auto const& expected = gameSections60[i];
+        auto const& s = sections[i];
+        if (std::memcmp(&s, &expected.header, sizeof s) || s.PointerToRawData > data.size() ||
+            s.SizeOfRawData > data.size() - s.PointerToRawData ||
+            !Hash(data.subspan(s.PointerToRawData, s.SizeOfRawData), expected.sha256))
+            return false;
+    }
+    std::uint64_t nextVirtual = gameEnd, nextRaw = rawEnd;
+    for (unsigned i = std::size(gameSections60); i < file.NumberOfSections; ++i) {
+        auto const& s = sections[i];
+        auto extent = std::max<std::uint64_t>(s.Misc.VirtualSize, s.SizeOfRawData);
+        if (!extent || s.VirtualAddress % 0x1000 || s.VirtualAddress < nextVirtual ||
+            s.PointerToRawData % 0x200 || s.SizeOfRawData % 0x200 ||
+            s.PointerToRawData < nextRaw || s.PointerToRawData > data.size() ||
+            s.SizeOfRawData > data.size() - s.PointerToRawData ||
+            std::uint64_t(s.VirtualAddress) + extent > gameEnd + extensionLimit ||
+            s.PointerToRelocations || s.PointerToLinenumbers || s.NumberOfRelocations || s.NumberOfLinenumbers)
+            return false;
+        nextVirtual = (std::uint64_t(s.VirtualAddress) + extent + 0xfff) & ~std::uint64_t(0xfff);
+        nextRaw = std::uint64_t(s.PointerToRawData) + s.SizeOfRawData;
+    }
+    if (opt.SizeOfImage != nextVirtual)
+        return false;
+    for (unsigned i = 0; i < IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i) {
+        auto const& directory = opt.DataDirectory[i];
+        bool loaderDirectory = i == IMAGE_DIRECTORY_ENTRY_IMPORT || i == IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT ||
+                               i == IMAGE_DIRECTORY_ENTRY_IAT || i == IMAGE_DIRECTORY_ENTRY_SECURITY;
+        if (!loaderDirectory) {
+            if (std::memcmp(&directory, &gameDirectories60[i], sizeof directory))
+                return false;
+            continue;
+        }
+        if (!directory.VirtualAddress && !directory.Size &&
+            i != IMAGE_DIRECTORY_ENTRY_IMPORT && i != IMAGE_DIRECTORY_ENTRY_IAT)
+            continue;
+        if (!directory.VirtualAddress || !directory.Size)
+            return false;
+        if (i == IMAGE_DIRECTORY_ENTRY_SECURITY) {
+            if (directory.VirtualAddress % 8 || directory.VirtualAddress > data.size() ||
+                directory.Size > data.size() - directory.VirtualAddress)
+                return false;
+            continue;
+        }
+        bool mapped = false;
+        for (unsigned j = 0; j < file.NumberOfSections; ++j) {
+            auto const& s = sections[j];
+            auto backed = std::min(s.Misc.VirtualSize, s.SizeOfRawData);
+            if ((s.Characteristics & IMAGE_SCN_MEM_READ) && directory.VirtualAddress >= s.VirtualAddress &&
+                directory.VirtualAddress - s.VirtualAddress <= backed &&
+                directory.Size <= backed - (directory.VirtualAddress - s.VirtualAddress))
+                mapped = true;
+        }
+        if (!mapped)
+            return false;
+    }
+    auto const& text = sections[0];
+    for (auto const& guard : d.guards) {
+        if (guard.rva < text.VirtualAddress || guard.rva - text.VirtualAddress > text.SizeOfRawData - 32 ||
+            !MatchEntry(data.subspan(text.PointerToRawData + guard.rva - text.VirtualAddress, 32),
+                        std::as_bytes(std::span(guard.bytes))))
+            return false;
+    }
+    return true;
+}
 bool ReadMemory(void const* from, void* to, std::size_t size) noexcept {
     __try {
         if (!from)
@@ -138,13 +231,22 @@ bool MatchEntry(std::span<std::byte const> actual, std::span<std::byte const> ex
     return expected.size() >= 16 && expected.size() <= 32 && actual.size() >= expected.size() &&
            std::equal(expected.begin(), expected.end(), actual.begin());
 }
-bool VerifyFile(std::span<std::byte const> data) noexcept {
+bool VerifyFile(std::span<std::byte const> data, GameBuild* verifiedBuild) noexcept {
+    if (verifiedBuild)
+        *verifiedBuild = GameBuild::Unsupported;
     try {
         auto nt = Headers(data);
         if (!nt)
             return false;
         ImageIdentity id{nt->FileHeader.Machine, nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage,
                          nt->OptionalHeader.CheckSum};
+        if (id.machine == IMAGE_FILE_MACHINE_AMD64 && id.timestamp == 0x6AD79EE4) {
+            if (!VerifyGame60(data, *nt, *Descriptor(GameBuild::V60)))
+                return false;
+            if (verifiedBuild)
+                *verifiedBuild = GameBuild::V60;
+            return true;
+        }
         auto d = Descriptor(id);
         if (!d)
             return false;
@@ -180,8 +282,11 @@ bool VerifyFile(std::span<std::byte const> data) noexcept {
         }
         // Alternate complete hashes admit only explicitly reviewed GUI/console
         // forms. Never normalize headers or accept arbitrary PE edits.
-        return found &&
-               (Hash(data, exact->sha256) || (exact->alternateSha256 && Hash(data, exact->alternateSha256)));
+        bool valid = found &&
+                     (Hash(data, exact->sha256) || (exact->alternateSha256 && Hash(data, exact->alternateSha256)));
+        if (valid && verifiedBuild)
+            *verifiedBuild = d->build;
+        return valid;
     } catch (...) {
         return false;
     }
@@ -317,7 +422,8 @@ bool NativeProfile::Initialize(void* module, ProfileDiagnostic* output, SharedEn
     CloseHandle(mapping);
     if (!bytes)
         return fail(ProfileFailure::Map, error);
-    if (length.QuadPart < 0 || !VerifyFile({bytes, static_cast<std::size_t>(length.QuadPart)})) {
+    GameBuild verifiedBuild{};
+    if (length.QuadPart < 0 || !VerifyFile({bytes, static_cast<std::size_t>(length.QuadPart)}, &verifiedBuild)) {
         UnmapViewOfFile(bytes);
         return fail(ProfileFailure::Disk);
     }
@@ -326,10 +432,11 @@ bool NativeProfile::Initialize(void* module, ProfileDiagnostic* output, SharedEn
     base_ = reinterpret_cast<std::uintptr_t>(module);
     auto nt = Headers({disk_, diskSize_});
     auto s = IMAGE_FIRST_SECTION(nt);
-    sectionCount_ = nt->FileHeader.NumberOfSections;
-    build_ = Descriptor({nt->FileHeader.Machine, nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage,
-                         nt->OptionalHeader.CheckSum})
-                 ->build;
+    build_ = verifiedBuild;
+    // Appended loader data must never become a native virtual-table authority.
+    // Header verification below still compares every disk/loaded section.
+    sectionCount_ = build_ == GameBuild::V60 ? static_cast<unsigned>(std::size(gameSections60))
+                                            : nt->FileHeader.NumberOfSections;
     for (unsigned i = 0; i < sectionCount_; ++i) {
         sections_[i] = {s[i].VirtualAddress, s[i].PointerToRawData, s[i].SizeOfRawData, s[i].Characteristics};
         if (s[i].VirtualAddress == 0x1000) {

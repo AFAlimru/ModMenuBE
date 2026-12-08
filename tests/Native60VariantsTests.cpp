@@ -57,7 +57,7 @@ void Image(std::filesystem::path const& path) {
     nt->OptionalHeader.Subsystem = subsystem;
     auto checksum = nt->OptionalHeader.CheckSum;
     nt->OptionalHeader.CheckSum ^= 0x100000;
-    Check(!VerifyFile(bytes), "unknown LL60 checksum refused");
+    Check(VerifyFile(bytes), "loader checksum changes do not change game content identity");
     nt->OptionalHeader.CheckSum = checksum;
     auto sections = IMAGE_FIRST_SECTION(nt);
     for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
@@ -65,13 +65,106 @@ void Image(std::filesystem::path const& path) {
             continue;
         auto at = sections[i].PointerToRawData;
         data[at] ^= std::byte{1};
-        Check(!VerifyFile(bytes), "changed original/import/launcher section refused");
+        Check(VerifyFile(bytes) == (i >= 8), "game section changes refused; loader payload is not game identity");
         data[at] ^= std::byte{1};
     }
     auto tail = bytes.size() - 1;
     data[tail] ^= std::byte{1};
-    Check(!VerifyFile(bytes), "changed complete-image tail refused");
+    Check(VerifyFile(bytes), "overlay/certificate tail is not game content identity");
     data[tail] ^= std::byte{1};
+
+    auto entry = nt->OptionalHeader.AddressOfEntryPoint;
+    nt->OptionalHeader.AddressOfEntryPoint ^= 16;
+    Check(!VerifyFile(bytes), "changed original game entrypoint refused");
+    nt->OptionalHeader.AddressOfEntryPoint = entry;
+    auto imageSize = nt->OptionalHeader.SizeOfImage;
+    nt->OptionalHeader.SizeOfImage += 0x1000;
+    Check(!VerifyFile(bytes), "unmapped image extent refused");
+    nt->OptionalHeader.SizeOfImage = imageSize;
+    auto directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress ^= 16;
+    Check(!VerifyFile(bytes), "redirected game exception directory refused");
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION] = directory;
+    auto raw = sections[1].PointerToRawData;
+    sections[1].PointerToRawData = sections[0].PointerToRawData;
+    Check(!VerifyFile(bytes), "remapped game data refused");
+    sections[1].PointerToRawData = raw;
+
+    // Synthetic loader append, not a reconstruction of any reported player EXE.
+    // It runs entirely in memory; original game payloads are unchanged.
+    std::vector<std::byte> extended(data, data + bytes.size());
+    auto extNt = reinterpret_cast<IMAGE_NT_HEADERS64*>(extended.data() + dos->e_lfanew);
+    unsigned added = extNt->FileHeader.NumberOfSections < 11 ? 11 - extNt->FileHeader.NumberOfSections : 1;
+    auto rawEnd = (extended.size() + 0x1ff) & ~std::size_t(0x1ff);
+    extended.resize(rawEnd + added * 0x200);
+    extNt = reinterpret_cast<IMAGE_NT_HEADERS64*>(extended.data() + dos->e_lfanew);
+    auto extSections = IMAGE_FIRST_SECTION(extNt);
+    for (unsigned i = 0; i < added; ++i) {
+        IMAGE_SECTION_HEADER extra{};
+        std::memcpy(extra.Name, ".testldr", 8);
+        extra.Misc.VirtualSize = extra.SizeOfRawData = 0x200;
+        extra.VirtualAddress = extNt->OptionalHeader.SizeOfImage;
+        extra.PointerToRawData = static_cast<DWORD>(rawEnd + i * 0x200);
+        extra.Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
+        extSections[extNt->FileHeader.NumberOfSections++] = extra;
+        extNt->OptionalHeader.SizeOfImage += 0x1000;
+    }
+    extNt->OptionalHeader.CheckSum = 0x134F0BFD;
+    GameBuild selected = GameBuild::Unsupported;
+    Check(VerifyFile(extended, &selected) && selected == GameBuild::V60,
+          "new bounded loader layout selects verified 60 authority, not header whitelist");
+    auto& extra = extSections[extNt->FileHeader.NumberOfSections - 1];
+    auto saved = extra;
+    extra.VirtualAddress = sections[0].VirtualAddress;
+    Check(!VerifyFile(extended), "loader cannot overlap game virtual memory");
+    extra = saved;
+    extra.PointerToRawData = sections[0].PointerToRawData;
+    Check(!VerifyFile(extended), "loader cannot alias game file bytes");
+    extra = saved;
+    extra.SizeOfRawData = 0xfffffe00;
+    Check(!VerifyFile(extended), "loader raw extent overflow refused");
+    extra = saved;
+    extra.VirtualAddress = 0xfffff000;
+    Check(!VerifyFile(extended), "loader virtual overflow refused");
+    extra = saved;
+    auto import = extNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    extNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = {extra.VirtualAddress, 20};
+    Check(VerifyFile(extended), "bounded relocated import directory admitted");
+    extNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size = 0x1000;
+    Check(!VerifyFile(extended), "import directory cannot span unmapped padding");
+    extNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = import;
+    auto limit = extNt->OptionalHeader.SizeOfHeaders;
+    extNt->OptionalHeader.SizeOfHeaders = 0x200;
+    selected = GameBuild::V60;
+    Check(!VerifyFile(extended, &selected) && selected == GameBuild::Unsupported,
+          "failed content admission clears selected build");
+    extNt->OptionalHeader.SizeOfHeaders = limit;
+    for (unsigned i = 0; i < 8; ++i) {
+        auto original = extSections[i];
+        extSections[i].Characteristics ^= IMAGE_SCN_MEM_WRITE;
+        Check(!VerifyFile(extended), "changed original section protection refused");
+        extSections[i] = original;
+        extSections[i].VirtualAddress += 0x1000;
+        Check(!VerifyFile(extended), "shifted original section RVA refused");
+        extSections[i] = original;
+        extSections[i].SizeOfRawData -= 0x200;
+        Check(!VerifyFile(extended), "truncated original section refused");
+        extSections[i] = original;
+    }
+    auto machine = extNt->FileHeader.Machine;
+    extNt->FileHeader.Machine = IMAGE_FILE_MACHINE_I386;
+    Check(!VerifyFile(extended), "same section bytes cannot grant authority to wrong machine");
+    extNt->FileHeader.Machine = machine;
+    extNt->FileHeader.TimeDateStamp ^= 1;
+    Check(!VerifyFile(extended), "same sections cannot grant authority to another build timestamp");
+    extNt->FileHeader.TimeDateStamp ^= 1;
+    extra = saved;
+    extra.VirtualAddress = 0x1483B000;
+    extNt->OptionalHeader.SizeOfImage = extra.VirtualAddress + 0x1000;
+    Check(!VerifyFile(extended), "unbounded loader virtual allocation refused");
+    extra = saved;
+    extNt->OptionalHeader.SizeOfImage = saved.VirtualAddress + 0x1000;
+    Check(VerifyFile(extended), "restored synthetic loader form admitted");
 
     for (auto const& guard : NativeGuards(GameBuild::V60)) {
         bool found = false;

@@ -1,0 +1,32 @@
+// 1.26.60.05 original game sections. Derived from the reviewed original image;
+// loader metadata and appended payloads are not game-code authorities.
+struct GameSection60 { IMAGE_SECTION_HEADER header; char const* sha256; };
+constexpr GameSection60 gameSections60[] = {
+    {{{'.', 't', 'e', 'x', 't', 0, 0, 0}, {0xEEC59D6}, 0x1000, 0xEEC5A00, 0x400, 0, 0, 0, 0, 0x60000020}, "7CA5D1BAEF049979E9785D5BBAFE7100A829E1107A3D374975962CC64ECC76FE"},
+    {{{'.', 'r', 'd', 'a', 't', 'a', 0, 0}, {0x3440EA4}, 0xEEC7000, 0x3441000, 0xEEC5E00, 0, 0, 0, 0, 0x40000040}, "ACB23423E58C8E538CCCC9042BF2E0EE61910B851DA97A7025E1BA3999F3F49F"},
+    {{{'.', 'd', 'a', 't', 'a', 0, 0, 0}, {0x8D4B68}, 0x12308000, 0x56C800, 0x12306E00, 0, 0, 0, 0, 0xC0000040}, "144C4327C671F71F0453C64E134CDDBF8D896248DFA27CC9830820C72F134332"},
+    {{{'.', 'p', 'd', 'a', 't', 'a', 0, 0}, {0xB59AC4}, 0x12BDD000, 0xB59C00, 0x12873600, 0, 0, 0, 0, 0x40000040}, "268E91D53EC8BF495C8F00FAB4821860699E7EE2BE0FC02E38BC1668DEFB1435"},
+    {{{'.', 't', 'l', 's', 0, 0, 0, 0}, {0x2D51}, 0x13737000, 0x2E00, 0x133CD200, 0, 0, 0, 0, 0xC0000040}, "D28CF4FDF1182D55F199CF0491014D3A33C4B7B8511498E84E6B867E22440DA3"},
+    {{{'.', 'x', 'b', 'l', 'd', 0, 0, 0}, {0x154}, 0x1373A000, 0x200, 0x133D0000, 0, 0, 0, 0, 0xC0000040}, "CF3C900CC77849BC8E71C5CA8D133BB96AA049BB413B268450357E0CC213CA15"},
+    {{{'.', 'r', 's', 'r', 'c', 0, 0, 0}, {0x48D0}, 0x1373B000, 0x4A00, 0x133D0200, 0, 0, 0, 0, 0x40000040}, "4FF4FB9873028CFCF7EBDC2890C20E47AB8E9666463C86D14D711FEF02C22B74"},
+    {{{'.', 'r', 'e', 'l', 'o', 'c', 0, 0}, {0xFA3A8}, 0x13740000, 0xFA400, 0x133D4C00, 0, 0, 0, 0, 0x42000040}, "B8C9ED6C4AF9540B62491FF089C851A0C6486B869D974E9E5691BFB45FB8D8D8"},
+};
+constexpr IMAGE_DATA_DIRECTORY gameDirectories60[] = {
+    {0xF9A3438, 0x162},
+    {0xF9A359C, 0x6F4},
+    {0x1373B000, 0x48D0},
+    {0x12BDD000, 0xB59AC4},
+    {0x134CF000, 0x2748},
+    {0x13740000, 0xFA3A8},
+    {0xF89C0A8, 0x1C},
+    {0x0, 0x0},
+    {0x0, 0x0},
+    {0xF4F29A0, 0x28},
+    {0xEFC5990, 0x140},
+    {0x0, 0x0},
+    {0xF9A5EF0, 0x2260},
+    {0x0, 0x0},
+    {0x0, 0x0},
+    {0x0, 0x0},
+};
+constexpr WORD gameCharacteristics60 = 0x22;

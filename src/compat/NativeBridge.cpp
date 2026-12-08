@@ -685,7 +685,7 @@ bool installNativeBridge() {
     }
     ProfileDiagnostic diagnostic;
     if (!InitializeBridgeProfile(nativeProfile, GetModuleHandleW(nullptr), diagnostic)) {
-        log::error("Local bridge inactive: {}", DescribeProfileDiagnostic(diagnostic));
+        log::warn("Local bridge inactive: {}", DescribeProfileDiagnostic(diagnostic));
         return false;
     }
     std::array<unsigned, 6> rvas{0x416F40, 0xE033870, 0x662FBE0, 0x48560A0, 0x48560B0, 0x4819AF0};

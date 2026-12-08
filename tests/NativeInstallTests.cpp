@@ -5,6 +5,8 @@
 #include <MinHook.h>
 #include <string>
 #include <iostream>
+#include <fstream>
+#include "core/Paths.h"
 namespace fixture {
 HMODULE image{};
 std::string captured;
@@ -111,6 +113,18 @@ void definitionEvent() {
 }
 } // namespace fixture
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring(argv[1]) == L"--refused-image") {
+        fixture::image = GetModuleHandleW(nullptr); // test host, never an accepted game
+        modmenu::log::init();
+        bool installed = modmenu::compat::installNativeBridge();
+        std::ifstream log(modmenu::paths::selfDir() / L"logs/latest.log");
+        std::string text((std::istreambuf_iterator<char>(log)), {});
+        bool ok = !installed && !modmenu::compat::nativeReady() && fixture::creates == 0 &&
+                  text.find("WARN [ModMenuBE] Local bridge inactive: disk-identity") != std::string::npos &&
+                  text.find("ERROR [ModMenuBE] Local bridge inactive") == std::string::npos;
+        std::cout << "Optional refusal remains inactive without hooks and logs WARN: " << ok << '\n';
+        return ok ? 0 : 1;
+    }
     if (argc < 2 || argc > 3) {
         std::cout << "Inert native installation skipped; pass exact 26.52 game EXE and optional scenario.\n";
         return 0;

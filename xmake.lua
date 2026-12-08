@@ -158,7 +158,7 @@ target("HangTraceTests")
     add_cxflags("/utf-8", "/EHsc")
 
 
-for _, name in ipairs({"DefinitionTests", "NativeTests", "Native51VariantsTests", "Native60VariantsTests", "NativeSharedEntryTests"}) do
+for _, name in ipairs({"DefinitionTests", "NativeTests", "Native51VariantsTests", "Native60VariantsTests", "Native60MappingTests", "NativeSharedEntryTests"}) do
     target(name)
         set_default(false)
         set_kind("binary")

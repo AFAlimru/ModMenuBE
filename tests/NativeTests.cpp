@@ -140,8 +140,8 @@ int wmain(int argc, wchar_t** argv) {
                           "changed loaded headers rejected");
                     auto tail = std::size_t(n.QuadPart) - 1;
                     data[tail] ^= std::byte{1};
-                    Check(!VerifyFile({data, std::size_t(n.QuadPart)}),
-                          "whole-file identity rejects non-code mutation");
+                    Check(VerifyFile({data, std::size_t(n.QuadPart)}) == (std::wstring(version) == L"1.26.60.05"),
+                          "60 tail excluded from game identity; earlier complete hashes retained");
                     data[tail] ^= std::byte{1};
                     auto sourceDos = reinterpret_cast<IMAGE_DOS_HEADER*>(data);
                     auto sourceNt = reinterpret_cast<IMAGE_NT_HEADERS64*>(data + sourceDos->e_lfanew);
@@ -181,7 +181,7 @@ int wmain(int argc, wchar_t** argv) {
                         Check(!VerifyFile({data, std::size_t(n.QuadPart)}), "60 arbitrary subsystem refused");
                         sourceNt->OptionalHeader.Subsystem = subsystem;
                         sourceNt->OptionalHeader.CheckSum = checksum;
-                        // Full-file checks protect non-code content too, including the launcher.
+                        // Original game content remains exact; appended loader content is not its identity.
                         auto sections = IMAGE_FIRST_SECTION(sourceNt);
                         for (unsigned i = 0; i < sourceNt->FileHeader.NumberOfSections; ++i) {
                             if (!sections[i].SizeOfRawData ||
@@ -189,8 +189,8 @@ int wmain(int argc, wchar_t** argv) {
                                 continue;
                             auto at = sections[i].PointerToRawData;
                             data[at] ^= std::byte{1};
-                            Check(!VerifyFile({data, std::size_t(n.QuadPart)}),
-                                  "60 modified data/import/launcher section refused");
+                            Check(VerifyFile({data, std::size_t(n.QuadPart)}) == (i >= 8),
+                                  "60 game data remains protected independently of loader payload");
                             data[at] ^= std::byte{1};
                         }
                     }
@@ -208,8 +208,11 @@ int wmain(int argc, wchar_t** argv) {
                         Check(false, "exact source contains text section");
                     auto checksum = sourceNt->OptionalHeader.CheckSum;
                     sourceNt->OptionalHeader.CheckSum = 1;
-                    Check(!VerifyFile({data, std::size_t(n.QuadPart)}),
-                          "unsupported PE identity cannot select another profile");
+                    GameBuild selected = GameBuild::V45;
+                    bool admitted = VerifyFile({data, std::size_t(n.QuadPart)}, &selected);
+                    Check(admitted == (std::wstring(version) == L"1.26.60.05") &&
+                              selected == (admitted ? GameBuild::V60 : GameBuild::Unsupported),
+                          "only verified 60 game content can select a build without an exact checksum");
                     sourceNt->OptionalHeader.CheckSum = checksum;
                     Check(VerifyFile({data, std::size_t(n.QuadPart)}),
                           "restored private view still admits exact original image");

@@ -28,23 +28,62 @@ at commit `10f80f266523d3196e1af1f212375abadfa7c9a1`. The notice is retained in
 pointer/Workspace hooks. It installs only the six definition/JSON/context/
 Down/Up/controller hooks. The public ModMenu API is unchanged.
 
-Each exact Minecraft image (1.26.45.01, 1.26.51.01, 1.26.52.03, 1.26.60.05)
-has its own reviewed PE identities, complete file hashes, code hash, entry bytes,
-RVA mappings and layout. The checked-in authorities are
+Each Minecraft build (1.26.45.01, 1.26.51.01, 1.26.52.03, 1.26.60.05)
+has independently reviewed game code, entry bytes, RVA mappings and layout.
+The first three builds retain exact PE identities and complete-file hashes.
+The checked-in authorities are
 [`NativeCompatibility.inl`](../src/compat/NativeCompatibility.inl) and
-[`NativeGuards.inl`](../src/compat/NativeGuards.inl); their values are preserved
+[`NativeGuards.inl`](../src/compat/NativeGuards.inl); the RVA/layout/guard values are preserved
 from the reviewed source. Address keys are lookup keys, never permission to use
 an unreviewed address on a different game build. There is no pattern scanner,
-arbitrary PE normalization or EXE modification.
+EXE modification or cross-version address inference.
 
-The additional 26.60 launcher/PreLoader forms retain all eight original section
-headers and payloads, entrypoint and existing imports. Only explicitly reviewed
-complete-file hashes are added; a reconstructed launcher-before-PreLoader form
-matches the player-reported complete-file hash. GUI/console variants are exact
-hash entries, not a rule accepting arbitrary header changes. These data additions
-are retained from the previously verified candidate, separately from the
-original import. `Native60VariantsTests` checks each accepted form and negative
-mutations using private copy-on-write mappings.
+### Stable game-content admission for 26.60
+
+26.60 launcher/PreLoader rewrites no longer require adding a complete-file hash
+for every loader build. [`NativeGame60.inl`](../src/compat/NativeGame60.inl)
+pins the full SHA-256 and complete section header of all eight original game
+sections: `.text`, `.rdata`, `.data`, `.pdata`, `.tls`, `.xbld`, `.rsrc`, `.reloc`.
+This protects native tables/data as well as code. The original entrypoint RVA,
+entry bytes, game timestamp, machine, preferred image base, alignment, fixed
+optional-header fields and non-loader directories remain verified. A checksum
+or section count alone cannot select a build; initialization receives the build
+only from successful content verification.
+
+Only GUI/CUI subsystem selection, loader-maintained code/data totals, image size,
+checksum, and import/bound-import/IAT/security directories may differ. The fixed
+header prefix is hashed after explicitly normalizing those fields. Import/IAT
+directories must fit one file-backed readable section; security data must fit
+the file (this is not Authenticode validation). All other directories remain exact.
+Original headers still occupy `0x400` bytes. Additional sections must be aligned,
+ordered, bounded, and nonoverlapping in both file and virtual memory, after the
+original game. Image size must equal the final aligned mapped extent. Appended
+file data and virtual extent are each limited to 16 MiB beyond the game baseline.
+Larger or structurally different rewrites require a separate review.
+
+Loader payload bytes and trailing certificate/overlay bytes are deliberately
+not game identity. They do not grant new native addresses. This is compatibility
+validation of an already running executable, **not authentication of arbitrary
+loaders, a malware check, or a sandbox**. In-memory headers must still match the
+actual disk image (only ASLR base is normalized); every retained live entry and
+companion audit remains enforced. No broad already-hooked exception was added.
+Only the original eight sections may supply native virtual tables; a readable
+loader section cannot become a game-table authority.
+Expected optional refusal logs WARN and leaves overlay/hotkey available.
+
+`Native60VariantsTests` checks local original/launcher/PreLoader forms, private
+game-content mutations, and a synthetic eleven-section loader layout. That
+synthetic layout is not a reconstruction of a player executable. A maintainer
+reported an 11-section LL 26.60.13 image with SHA-256 starting `CCA5479E`; its
+full file has not been supplied, so its native-button acceptance remains pending.
+No claim is made about all LL versions from a single report.
+
+`Native60MappingTests` writes its own temporary loader-shaped fixture and maps
+it with `DONT_RESOLVE_DLL_REFERENCES`. It exercises actual profile initialization
+with an unknown checksum and refuses a loader-owned virtual table even when its
+entry points to valid game code. The temporary fixture is removed afterwards;
+installed game files are never changed. `NativeInstallTests --refused-image`
+checks the real refusal path, zero hook creation, and WARN output.
 
 `NativeProfile` verifies disk identity, loaded headers (only the ASLR ImageBase
 is compared in normalized form), live entry bytes and virtual-table ownership.
