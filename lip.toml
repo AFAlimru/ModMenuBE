@@ -1,6 +1,6 @@
 format = 4
 id = "github.com/AFAlimru/ModMenuBE"
-version = "0.2.1"
+version = "0.3.0"
 
 [info]
 name = "ModMenuBE"
@@ -11,9 +11,11 @@ logo = "https://raw.githubusercontent.com/AFAlimru/ModMenuBE/main/assets/icon.pn
 # ModMenuBE is a preload-native mod and also runs without LeviLamina (the camera is then not locked
 # while the menu is open). The dependency is declared so that launchers install it alongside
 # LeviLamina, as LeviMC Mods lists LeviLamina mods. Use the bare id, not "#client": LeviLamina releases
-# with a lip.toml (26.60.7 and later) keep the client build as an entry of the "" variant and have no
+# with a lip.toml (26.60.8 and later) keep the client build as an entry of the "" variant and have no
 # "client" variant, and LeviLauncher replaces an installed tooth.json "LeviLamina#client" with them.
-# The range starts above 26.60.6, the last tooth.json release, whose "" variant is the server build.
+# The range starts at 26.60.8: 26.60.7 is the last tooth.json release, whose "" variant is the server
+# build. Allowing it also stops LeviLauncher from dropping its pin on an installed "LeviLamina#client"
+# (the solve then fails for another reason than the two builds clashing).
 [[variants.""]]
 side = "client"
 platform = "win-x64"
@@ -21,7 +23,7 @@ preserve = ["mods/ModMenuBE/config/"]
 purge = ["mods/ModMenuBE/cache/", "mods/ModMenuBE/logs/"]
 
 [variants."".deps]
-"github.com/LiteLDev/LeviLamina" = ">26.60.6 <26.61.0"
+"github.com/LiteLDev/LeviLamina" = ">=26.60.8 <26.61.0"
 
 [[variants."".assets]]
 type = "mcmod"
