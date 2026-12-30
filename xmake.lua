@@ -1,7 +1,7 @@
 add_rules("mode.debug", "mode.release")
 
 set_project("ModMenuBE")
-set_version("0.3.0")
+set_version("0.4.0")
 
 add_requires("imgui v1.91.9", {configs = {shared = false, win32 = true, dx11 = true, freetype = false}})
 add_requires("minhook", {configs = {shared = false}})
@@ -227,6 +227,17 @@ target("ModMenuWorkspaceExample")
     add_files("integration/workspace-example/Example.cpp")
     add_packages("nlohmann_json")
     add_syslinks("user32")
+    add_cxflags("/utf-8", "/EHsc")
+
+target("KeyScanTests")
+    set_default(false)
+    set_kind("binary")
+    set_languages("c++20")
+    add_includedirs("include", "src")
+    add_files("tests/KeyScanTests.cpp", "src/core/KeyScan.cpp", "src/core/KeyTexts.cpp", "src/core/ModOpener.cpp", "src/core/Util.cpp", "src/core/Log.cpp", "src/core/Paths.cpp")
+    add_packages("nlohmann_json")
+    add_defines("NOMINMAX", "UNICODE", "_UNICODE", "WIN32_LEAN_AND_MEAN")
+    add_syslinks("user32", "shell32")
     add_cxflags("/utf-8", "/EHsc")
 
 target("WorkspaceEntryTests")

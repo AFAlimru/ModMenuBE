@@ -1,6 +1,7 @@
 // Development host: a D3D12 window that loads ModMenuBE.dll the way the game
 // would, so the overlay can be checked without launching Minecraft.
-//   TestHost.exe <path\to\mods\ModMenuBE\ModMenuBE.dll> [--open] [--seconds N]
+//   TestHost.exe <path\to\mods\ModMenuBE\ModMenuBE.dll> [--open] [--seconds N] [--background]
+// --background keeps the window behind the others without taking the focus; the mod still sees it as focused.
 #include <Windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -8,11 +9,28 @@
 #include "../include/modmenu/ModMenuApi.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace {
 
 constexpr UINT kBuffers = 3;
+
+HWND gWindow{};
+HWND WINAPI ownForeground() { return gWindow; }
+
+// Replaces GetForegroundWindow in this process only.
+void fakeForeground() {
+    auto* target = reinterpret_cast<unsigned char*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetForegroundWindow"));
+    unsigned char code[12]{0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0}; // mov rax, imm64; jmp rax
+    auto  address = reinterpret_cast<unsigned long long>(&ownForeground);
+    memcpy(code + 2, &address, sizeof(address));
+    DWORD old{};
+    if (!target || !VirtualProtect(target, sizeof(code), PAGE_EXECUTE_READWRITE, &old)) return;
+    memcpy(target, code, sizeof(code));
+    VirtualProtect(target, sizeof(code), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), target, sizeof(code));
+}
 
 LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_DESTROY) {
@@ -32,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     bool open    = false;
     int  seconds = 0;
     std::string selectMod;
-    bool        openConfig = false;
+    bool        openConfig = false, background = false;
     for (int i = 2; i < argc; ++i) {
         if (std::wstring(argv[i]) == L"--open") open = true;
         if (std::wstring(argv[i]) == L"--seconds" && i + 1 < argc) seconds = _wtoi(argv[++i]);
@@ -41,6 +59,7 @@ int wmain(int argc, wchar_t** argv) {
             selectMod.assign(w.begin(), w.end());
         }
         if (std::wstring(argv[i]) == L"--config") openConfig = true;
+        if (std::wstring(argv[i]) == L"--background") background = true;
     }
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -54,7 +73,11 @@ int wmain(int argc, wchar_t** argv) {
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"ModMenuBE TestHost", WS_OVERLAPPEDWINDOW, 40, 40,
                                 r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
-    ShowWindow(hwnd, SW_SHOW);
+    gWindow = hwnd;
+    if (background) {
+        fakeForeground();
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else ShowWindow(hwnd, SW_SHOW);
 
     // Load the mod first, like a preload-native mod: before the device exists.
     if (!LoadLibraryW(argv[1])) {

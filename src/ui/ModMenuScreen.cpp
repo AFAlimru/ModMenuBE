@@ -4,6 +4,9 @@
 
 #include "core/ConfigRegistry.h"
 #include "core/I18n.h"
+#ifdef _WIN32
+#include "core/KeyConflicts.h"
+#endif
 #include "core/JsonConfigDoc.h"
 #include "core/LipCatalog.h"
 #include "core/ModCommands.h"
@@ -110,6 +113,7 @@ struct State {
     double      toastUntil = 0;
     bool        confirmDisableLL = false;
     std::string restartNotice; // shown once in a dialog after a mod is enabled or disabled
+    std::string keysOpenFor; // the mod whose key list is unfolded
     bool        checkedUpdatesThisSession = false;
     float       appliedScale = 0;
     std::set<std::string> faultedScreens; // config screens whose callbacks crashed
@@ -181,6 +185,11 @@ BadgeDef const kBadges[] = {
     {Badge::Client, "badge.client", col::rgb(0x58585A), col::Text},
 };
 
+#ifdef _WIN32
+constexpr ImU32 kConflictFill = col::rgb(0xD2341F), kConflictText = col::rgb(0xFF7363);
+constexpr ImU32 kOverlap = col::rgb(0xF5C542); // combinations that only share a key
+#endif
+
 // Draws badges in a row starting at pos, wrapping at maxX. Returns height used.
 float drawBadges(ImDrawList* dl, ModInfo const& mod, ImVec2 pos, float maxX, bool withUpdate) {
     float x = pos.x, y = pos.y, rowH = 0;
@@ -196,6 +205,11 @@ float drawBadges(ImDrawList* dl, ModInfo const& mod, ImVec2 pos, float maxX, boo
     };
     if (withUpdate && UpdateChecker::instance().result(mod.name).state == UpdateResult::State::Available)
         put(tr("badge.update"), col::Green, col::Text);
+#ifdef _WIN32
+    if (auto level = KeyConflicts::instance().level(mod.name); level == KeyConflicts::Level::Same)
+        put(tr("badge.key_conflict"), kConflictFill, col::Text);
+    else if (level == KeyConflicts::Level::Overlap) put(tr("badge.key_overlap"), kOverlap, col::TextDark);
+#endif
     for (auto const& b : kBadges) {
         if (has(mod.badges, b.flag)) put(tr(b.key), b.fill, b.text);
     }
@@ -573,9 +587,134 @@ void toggleEnabled(ModInfo const& mod) {
         showToast(mod.self ? tr("self_disable") : error);
         return;
     }
+#ifdef _WIN32
+    KeyConflicts::instance().refresh();
+#endif
     // Mods are only loaded or unloaded at startup: say so where it cannot be missed.
     gState.restartNotice = fmt(tr(enable ? "restart_notice.enabled" : "restart_notice.disabled"), mod.name.c_str());
 }
+
+#ifdef _WIN32
+// A binding as one keycap per key: [Ctrl] + [M]. Returns its width; draws nothing without a draw list.
+// The keys of a binding another mod has too are filled red, the shared keys of an overlapping one outlined yellow.
+float drawKeyCaps(ImDrawList* dl, ImVec2 pos, keys::Row const& row, float height) {
+    ImFont* font = fonts::bold();
+    float   fs = font->FontSize * 0.9f, lip = s(3), x = 0;
+    bool    clash = !row.conflicts.empty() && !row.conflicts.front().partial;
+    ImU32   face = clash ? kConflictFill : col::Gray, edge = clash ? col::rgb(0xF0705E) : col::GrayEdge;
+    ImU32   under = clash ? col::RedLip : col::GrayLip, text = clash ? col::Text : col::TextDark;
+    for (auto const& [vk, name] : keys::keyNames(row.combo)) {
+        bool shared = !clash && std::any_of(row.conflicts.begin(), row.conflicts.end(), [k = vk](auto const& c) {
+            return std::find(c.combo.begin(), c.combo.end(), k) != c.combo.end();
+        });
+        fonts::note(name);
+        float ty = pos.y + (height - lip - fs) * 0.5f;
+        if (x > 0) {
+            float w = font->CalcTextSizeA(fs, FLT_MAX, 0, "+").x;
+            if (dl) dl->AddText(font, fs, {pos.x + x + s(4), ty}, col::TextDim, "+");
+            x += w + s(8);
+        }
+        float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, name.c_str()).x;
+        float w  = std::max(height, tw + s(16));
+        if (dl) {
+            float  o = s(2);
+            ImVec2 a{pos.x + x, pos.y}, b{a.x + w, a.y + height};
+            dl->AddRectFilled(a, b, shared ? kOverlap : col::Outline);
+            dl->AddRectFilled({a.x + o, b.y - o - lip}, {b.x - o, b.y - o}, under);
+            dl->AddRectFilled({a.x + o, a.y + o}, {b.x - o, b.y - o - lip}, edge);
+            dl->AddRectFilled({a.x + o * 2, a.y + o * 2}, {b.x - o * 2, b.y - o * 2 - lip}, face);
+            dl->AddText(font, fs, {a.x + (w - tw) * 0.5f, ty}, text, name.c_str());
+        }
+        x += w;
+    }
+    return x;
+}
+
+// The mod's keys as found in its settings files, with what else uses them: a card per key like the game's own
+// key settings, name on the left and keys on the right.
+void drawKeys(ModInfo const& mod) {
+    auto result = KeyConflicts::instance().result();
+    if (!result) return;
+    auto it = result->find(mod.name);
+    if (it == result->end() || it->second.empty()) return;
+    ImGui::Dummy({0, s(6)});
+    ImDrawList* dl    = ImGui::GetWindowDrawList();
+    ImFont*     body  = fonts::body();
+    float       width = ImGui::GetContentRegionAvail().x;
+
+    // Folded until clicked; the header alone says how many keys clash.
+    bool   open    = gState.keysOpenFor == mod.name;
+    int    same = 0, overlaps = 0;
+    for (auto const& r : it->second)
+        if (!r.conflicts.empty()) ++(r.conflicts.front().partial ? overlaps : same);
+    ImFont* bold   = fonts::bold();
+    float  headH   = bold->FontSize + s(16);
+    ImVec2 h       = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("##keys", {width, headH})) {
+        open               = !open;
+        gState.keysOpenFor = open ? mod.name : std::string();
+    }
+    dl->AddRectFilled(h, {h.x + width, h.y + headH}, ImGui::IsItemHovered() ? col::DarkHover : col::Dark);
+    ImVec2 c{h.x + s(15), h.y + headH * 0.5f};
+    float  r = s(5);
+    if (open) dl->AddTriangleFilled({c.x - r, c.y - r * 0.6f}, {c.x + r, c.y - r * 0.6f}, {c.x, c.y + r * 0.8f}, col::Text);
+    else dl->AddTriangleFilled({c.x - r * 0.6f, c.y - r}, {c.x + r * 0.8f, c.y}, {c.x - r * 0.6f, c.y + r}, col::Text);
+    auto title = fmt(tr("keys.count"), int(it->second.size()));
+    dl->AddText(bold, bold->FontSize, {h.x + s(28), h.y + s(8)}, col::Text, title.c_str());
+    float right = h.x + width - s(10);
+    auto  count = [&](char const* key, int n, ImU32 fill, ImU32 text) {
+        if (!n) return;
+        auto label = fmt(tr(key), n);
+        right -= ore::badgeWidth(label.c_str());
+        ore::badge(dl, {right, h.y + (headH - ImGui::GetFontSize() * 0.88f - s(4)) * 0.5f}, label.c_str(), fill, text);
+        right -= s(4);
+    };
+    count("keys.overlaps", overlaps, kOverlap, col::TextDark);
+    count("keys.clashes", same, kConflictFill, col::Text);
+    if (!open) return;
+    float       capH  = s(28), pad = s(10), small = body->FontSize * 0.9f;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, s(3)});
+    for (auto const& row : it->second) {
+        float capsW = drawKeyCaps(nullptr, {}, row, capH);
+        float textW = std::max(s(80), width - capsW - pad * 3);
+        struct Line {
+            std::string text;
+            ImU32       color;
+            float       size, height;
+        };
+        std::vector<Line> lines;
+        float             textH = 0;
+        auto add = [&](std::string text, ImU32 color, float size) {
+            fonts::note(text);
+            float h = body->CalcTextSizeA(size, FLT_MAX, textW, text.c_str()).y;
+            textH += h + (lines.empty() ? 0 : s(3));
+            lines.push_back({std::move(text), color, size, h});
+        };
+        add(row.label, col::Text, body->FontSize);
+        for (auto const& c : row.conflicts)
+            add(c.partial ? fmt(tr("keys.overlap"), keys::describeCombo(c.combo).c_str(), c.owner.c_str(), c.label.c_str())
+                          : fmt(tr("keys.conflict"), c.owner.c_str(), c.label.c_str()),
+                c.partial ? kOverlap : kConflictText, small);
+        if (!row.game.empty()) add(fmt(tr("keys.game"), joined(row.game).c_str()), col::TextDim, small);
+        if (!row.gameParts.empty()) add(fmt(tr("keys.game_part"), joined(row.gameParts).c_str()), col::TextDim, small);
+
+        float  height = std::max(capH, textH) + s(12);
+        ImVec2 a = ImGui::GetCursorScreenPos(), b{a.x + width, a.y + height};
+        dl->AddRectFilled(a, b, col::rgb(0x3A3B3C));
+        if (!row.conflicts.empty())
+            dl->AddRectFilled(a, {a.x + s(3), b.y}, row.conflicts.front().partial ? kOverlap : kConflictFill);
+        float y = a.y + (height - textH) * 0.5f;
+        for (auto const& l : lines) {
+            dl->AddText(body, l.size, {a.x + pad, y}, l.color, l.text.c_str(), nullptr, textW);
+            y += l.height + s(3);
+        }
+        drawKeyCaps(dl, {b.x - pad - capsW, a.y + (height - capH) * 0.5f}, row, capH);
+        ImGui::Dummy({width, height});
+    }
+    ImGui::PopStyleVar();
+    ore::textWrapped(tr("keys.note"), col::TextDim);
+}
+#endif
 
 void drawDetails(ModInfo const& mod) {
     ImDrawList* dl    = ImGui::GetWindowDrawList();
@@ -654,6 +793,7 @@ void drawDetails(ModInfo const& mod) {
     ImGui::SameLine();
     if (ore::button("##folder", tr("open_folder"), ore::Variant::Dark)) openFolder(mod.folder);
     drawCommands(mod);
+    drawKeys(mod);
 #endif
 
     // Update box
@@ -947,6 +1087,9 @@ void finishConfig() {
     gState.view = View::List;
     gState.docs.clear();
     gState.stringBuffers.clear();
+#ifdef _WIN32
+    KeyConflicts::instance().refresh(); // a key may have been changed
+#endif
 }
 
 // Vertical tab list used by both editors when there is more than one page.
@@ -1246,6 +1389,9 @@ void applyRequests() {
         gNativeOpen = r.nativeOpen;
 #endif
         ModRegistry::instance().rescan();
+#ifdef _WIN32
+        KeyConflicts::instance().refresh();
+#endif
         LipCatalog::instance().loadAsync();
         if (settings().checkUpdatesOnOpen && !gState.checkedUpdatesThisSession) {
             gState.checkedUpdatesThisSession = true;
@@ -1253,10 +1399,16 @@ void applyRequests() {
         }
 #ifdef _WIN32
         ClipCursor(nullptr);
+        // The release of the key that closed the menu went to the game: without this the key still counts
+        // as held and its first press (Esc) is taken for a repeat.
+        ImGui::GetIO().ClearInputKeys();
 #endif
         gState.view = View::List;
     } else if (r.rescan && open) {
         ModRegistry::instance().rescan();
+#ifdef _WIN32
+        KeyConflicts::instance().refresh();
+#endif
     }
     if (!r.selectMod.empty()) {
         gState.selected = r.selectMod;

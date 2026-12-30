@@ -4,6 +4,7 @@
 #include "overlay/GpuCompletion.h"
 #include "overlay/OpenDiagnostics.h"
 
+#include "compat/HeldPresses.h"
 #include "core/Log.h"
 #include "core/Util.h"
 #include "ui/Fonts.h"
@@ -355,6 +356,26 @@ bool initGraphics(IDXGISwapChain* swapChain) {
     return true;
 }
 
+// Mouse button of a message (0: none) and whether it is a press.
+unsigned mouseButton(UINT msg, WPARAM wParam, bool& down) {
+    down = false;
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: down = true; [[fallthrough]];
+    case WM_LBUTTONUP: return 1;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK: down = true; [[fallthrough]];
+    case WM_RBUTTONUP: return 2;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK: down = true; [[fallthrough]];
+    case WM_MBUTTONUP: return 3;
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONDBLCLK: down = true; [[fallthrough]];
+    case WM_XBUTTONUP: return 3u + GET_XBUTTON_WPARAM(wParam);
+    default: return 0;
+    }
+}
+
 LRESULT CALLBACK wndProcHook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     WNDPROC previous{};
     {
@@ -393,7 +414,12 @@ LRESULT CALLBACK wndProcHook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
     if (!gGraphicsFailed && ui::acceptsUiInput() && msg != WM_SETCURSOR && msg != WM_INPUT)
         queueMessage(msg, wParam, lParam);
-    if (!gGraphicsFailed && ui::blocksGameInput()) {
+    bool const blocked = !gGraphicsFailed && ui::blocksGameInput();
+    thread_local compat::HeldPresses held;
+    bool down{};
+    if (unsigned button = mouseButton(msg, wParam, down); button && held.pass(button, down, blocked))
+        return forward();
+    if (blocked) {
         switch (msg) {
         case WM_SETCURSOR:
             if (LOWORD(lParam) == HTCLIENT) {

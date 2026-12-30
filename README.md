@@ -20,6 +20,7 @@ Minecraft 基岩版（Windows GDK）的模組選單。概念參照 Java 版的 [
   2. 模組在程式裡透過 C API 註冊自己的設定頁。
   3. 都沒有時，顯示 `config/*.json` 的通用編輯器。
 - Windows 插件也可自行附帶版本化的 `modmenu.settings.json`，提供先編輯草稿、套用才儲存的開關、滑桿、文字與組合鍵控件，詳見[設定相容指南](integration/README.md)。原有 `modmenu.json` 與 C API 在兩個平台都保留。
+- 按鍵衝突（Windows）：自動從各模組的設定檔（模組資料夾與 `config/` 裡的 JSON、INI、TOML 等）找出按鍵，不同模組用了同一組按鍵時標上紅色「按鍵衝突」徽章，組合鍵只包含另一個模組的按鍵（例如 `X` 和 `C+X`）時標上黃色「按鍵重疊」徽章；詳細資訊會列出按鍵、跟誰重複，以及遊戲本身是否也用到。模組不需要另外宣告；沒有存在設定檔裡的按鍵找不到。按鍵名稱優先使用模組自己的翻譯（語言檔或 DLL 內的翻譯，執行時讀取）。
 - 更新檢查：lip、GitHub Releases、CurseForge，或自訂 JSON 網址。
 - 頭像、說明、授權和 README 會自動從 [LeviMC 模組目錄](https://levimc.org/mods/)（lip 使用的目錄）補上。
 
@@ -275,6 +276,7 @@ A mod menu for Minecraft Bedrock (Windows GDK), modelled on Java's [ModMenu](htt
 - Enable/disable: renames `manifest.json` to `manifest.json.close`, like LeviLauncher; applies after a restart.
 - Config screens from `modmenu.json`, from the C API, or a generic `config/*.json` editor.
 - Windows plugins can also ship a versioned `modmenu.settings.json` sidecar for draft Apply/Cancel controls, sliders, text and keyboard combinations. See the [compatibility guide](integration/README.md). Existing `modmenu.json` and C API routes remain available on both platforms.
+- Key conflicts (Windows): key bindings are found in the mods' own settings files (JSON, INI, TOML and similar in the mod folder and `config/`). Mods that share the same keys get a red "Key conflict" badge, mods where only one combination contains the other (`X` and `C+X`) a yellow "Key overlap" badge, and the details page lists a mod's keys, what else uses them and whether Minecraft does too. Mods declare nothing; keys that are not stored in a settings file cannot be found. Names come from the mod's own translations where it has them (language files or its DLL, read at run time).
 - Update checks through lip, GitHub Releases, CurseForge or a JSON URL.
 - Icon, description, license and README are filled in from the [LeviMC mod catalogue](https://levimc.org/mods/).
 

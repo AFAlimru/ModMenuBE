@@ -111,6 +111,63 @@ void definitionEvent() {
     void* values[]{record.data(), record.data() + record.size(), record.data() + record.size()};
     DefinitionLoadHook(callback.data(), values);
 }
+// Another mod hooked the menu event handler before us, the way LeviLamina does it:
+// a five byte jump to a relay near the game, which jumps on to the mod's DLL.
+// Runs on any supported game image. No game code is executed.
+unsigned foreignController(void*, void const*) {
+    return 77;
+}
+int foreignHook(std::wstring const& mode) {
+    using namespace modmenu::compat;
+    int checks{}, failures{};
+    auto check = [&](bool value, char const* message) {
+        ++checks;
+        if (!value) {
+            ++failures;
+            std::cerr << "FAIL: " << message << '\n';
+        }
+    };
+    NativeProfile probe;
+    if (!probe.Initialize(image))
+        return 2;
+    auto target = reinterpret_cast<unsigned char*>(
+        probe.Address(mode == L"foreign-hook-elsewhere" ? 0x4819B70 : kMenuEventEntry));
+    unsigned char* relay{};
+    for (auto near_ = reinterpret_cast<std::uintptr_t>(image) - 0x10000; !relay && near_ > 0x10000 &&
+         reinterpret_cast<std::uintptr_t>(image) - near_ < 0x40000000; near_ -= 0x10000)
+        relay = static_cast<unsigned char*>(VirtualAlloc(reinterpret_cast<void*>(near_ & ~std::uintptr_t(0xFFFF)),
+                                                         4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!relay)
+        return 2;
+    void* destination = reinterpret_cast<void*>(foreignController);
+    if (mode == L"foreign-hook-unowned") { // code that belongs to no DLL
+        relay[64] = 0xC3;
+        destination = relay + 64;
+    }
+    unsigned char const jump[]{0xFF, 0x25, 0, 0, 0, 0};
+    std::memcpy(relay, jump, 6);
+    std::memcpy(relay + 6, &destination, 8);
+    DWORD protection{};
+    VirtualProtect(target, 64, PAGE_EXECUTE_WRITECOPY, &protection);
+    auto delta = static_cast<std::int32_t>(relay - (target + 5));
+    target[0] = 0xE9;
+    std::memcpy(target + 1, &delta, 4);
+    if (mode == L"foreign-hook-changed-body")
+        target[12] ^= 1;
+    VirtualProtect(target, 64, protection, &protection);
+    bool installed = installNativeBridge();
+    if (mode == L"foreign-hook") {
+        check(installed && nativeReady(), "the bridge installs next to another mod's menu event hook");
+        check(reinterpret_cast<unsigned (*)(void*, void const*)>(target)(nullptr, nullptr) == 77,
+              "an event that is not ours still reaches the other mod");
+    } else {
+        check(!installed && !nativeReady() && creates == 0, "a changed game function still keeps the bridge off");
+    }
+    std::cout << "Foreign hook: " << checks << " checks / " << failures << " failures\n";
+    std::cout.flush();
+    TerminateProcess(GetCurrentProcess(), failures ? 1 : 0); // hooks stay in the mapped image
+    return 0;
+}
 } // namespace fixture
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--refused-image") {
@@ -126,13 +183,15 @@ int wmain(int argc, wchar_t** argv) {
         return ok ? 0 : 1;
     }
     if (argc < 2 || argc > 3) {
-        std::cout << "Inert native installation skipped; pass exact 26.52 game EXE and optional scenario.\n";
+        std::cout << "Inert native installation skipped; pass exact 26.52 game EXE (foreign-hook*: any supported one) and optional scenario.\n";
         return 0;
     }
     fixture::image = LoadLibraryExW(argv[1], nullptr, DONT_RESOLVE_DLL_REFERENCES);
     if (!fixture::image)
         return 2;
     fixture::failureMode = argc == 3 ? argv[2] : L"baseline";
+    if (fixture::failureMode.starts_with(L"foreign-hook"))
+        return fixture::foreignHook(fixture::failureMode);
     auto installed = modmenu::compat::installNativeBridge();
     int failures{}, checks{};
     auto check = [&](bool value, char const* message) {

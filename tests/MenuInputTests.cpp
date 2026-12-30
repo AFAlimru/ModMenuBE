@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "compat/HeldPresses.h"
 #include "compat/NativeBridge.h"
 #include "ui/Ui.h"
 #include "modmenu/ModMenuBinding.h"
@@ -334,6 +335,21 @@ int main() {
     ui::prepareFrame(900, 760);
     check(!ui::gOpen && ui::gState.view == ui::View::List,
           "provider-session removal still closes a generic Workspace");
+    ui::requestOpen();
+    ui::prepareFrame(900, 760);
+    ImGui::GetIO().ClearInputKeys();
+    ImGui::GetIO().KeysData[ImGuiKey_Escape - ImGuiKey_NamedKey_BEGIN].Down = true; // its release never arrives
+    ui::requestClose("Esc");
+    ui::prepareFrame(900, 760);
+    check(!ui::gOpen && ImGui::IsKeyDown(ImGuiKey_Escape), "Esc closes the menu while the key is held");
+    ui::requestOpen();
+    ui::prepareFrame(900, 760);
+    check(ui::gOpen && !ImGui::IsKeyDown(ImGuiKey_Escape), "reopening forgets the key that closed the menu");
+    compat::HeldPresses held;
+    check(held.pass(1, true, false) && held.pass(1, false, true),
+          "the release of a press the game saw reaches it while the menu is open");
+    check(!held.pass(1, true, true) && !held.pass(1, false, true), "clicks inside the menu stay out of the game");
+    check(!held.pass(2, false, true) && held.pass(2, false, false), "other releases follow the menu state");
     ImGui::DestroyContext();
     std::cout << "Production menu input checks: " << checks << ", failures: " << failures << '\n';
     return failures ? 1 : 0;

@@ -1,5 +1,6 @@
 #include "overlay/GameInputGuard.h"
 
+#include "compat/HeldPresses.h"
 #include "core/Log.h"
 #include "ui/Ui.h"
 
@@ -24,7 +25,11 @@ void* gOriginalMouseFeed = nullptr;
 
 void mouseFeedDetour(void* self, char button, signed char data, short x, short y, short dx, short dy,
                      bool motionless) {
-    if (ui::blocksGameInput()) return;
+    // 0 is movement and 4 the wheel; the others are buttons with data 1 (down) or 0 (up).
+    thread_local compat::HeldPresses held;
+    bool const isButton = button != 0 && button != 4;
+    bool const blocked  = ui::blocksGameInput();
+    if (isButton ? !held.pass(static_cast<unsigned char>(button), data != 0, blocked) : blocked) return;
     reinterpret_cast<MouseFeedFn>(gOriginalMouseFeed)(self, button, data, x, y, dx, dy, motionless);
 }
 

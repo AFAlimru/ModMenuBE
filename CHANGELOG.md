@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- Windows: key conflicts. ModMenuBE looks for key bindings in the settings files of the installed mods and marks mods that use the same keys with a red "Key conflict" badge, and those where only one combination contains the other (`X` and `C+X`) with a yellow "Key overlap" badge. The details page lists a mod's keys, what else uses them and which ones Minecraft uses too. Mods do not need to declare anything; keys that are not stored in a settings file cannot be found. Keys are shown under the name the mod's own translations give them (language files or the mod's DLL, read while the game runs).
+
+### Fixed
+
+- Windows: the Mods button on the title screen no longer disappears when another mod, such as Tessera, has already hooked the game's menu event handler. Both hooks now stay active.
+- Windows: the game no longer ignores the first click after the menu was opened with a mouse click, such as on the Mods button, and closed again.
+- Windows: Esc closes the menu on the first press again when the menu was last closed with Esc.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
@@ -59,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First release: in-game mod list (F8), search, details with README, enable/disable, settings screens (`modmenu.json`, C API, generic JSON editor) and update checks.
 
-[Unreleased]: https://github.com/AFAlimru/ModMenuBE/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/AFAlimru/ModMenuBE/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/AFAlimru/ModMenuBE/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/AFAlimru/ModMenuBE/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/AFAlimru/ModMenuBE/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/AFAlimru/ModMenuBE/compare/v0.1.1...v0.2.0

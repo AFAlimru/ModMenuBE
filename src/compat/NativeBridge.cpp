@@ -1,5 +1,6 @@
 // MIT portions extracted from ModMenuBedrock 10f80f2; no old UI renderer.
 #include "NativeBridge.h"
+#include "HeldPresses.h"
 #include "ModMenu/NativeProfile.h"
 #include "ModMenu/Definition.h"
 #include "core/Log.h"
@@ -442,6 +443,53 @@ bool AcceptSharedHudEntry(NativeProfile const& candidate, EntryGuard const& guar
         return false;
     }
 }
+// The menu event handler is only wrapped, never called or replaced by us, so a
+// hook that another mod (Tessera, for one) put there first can stay: ours goes
+// in front of it and passes everything on. It must be a plain five byte jump
+// that ends in executable code of a loaded DLL, with the rest of the function
+// still the game's. Every other entry keeps the exact check.
+constexpr std::uint32_t kMenuEventEntry = 0x4819AF0;
+HMODULE ForeignHookOwner(std::uintptr_t address) noexcept {
+    std::array<unsigned char, 14> bytes{};
+    if (!ReadBytes(reinterpret_cast<void*>(address), bytes.data(), bytes.size()) || bytes[0] != 0xE9)
+        return nullptr;
+    for (int hop = 0; hop < 8; ++hop) {
+        std::int32_t delta{};
+        if (bytes[0] == 0xE9) {
+            std::memcpy(&delta, bytes.data() + 1, 4);
+            address += 5 + static_cast<std::intptr_t>(delta);
+        } else if (bytes[0] == 0xFF && bytes[1] == 0x25) {
+            std::memcpy(&delta, bytes.data() + 2, 4);
+            address = Read<std::uintptr_t>(reinterpret_cast<void*>(address + 6 + static_cast<std::intptr_t>(delta)));
+        } else
+            return nullptr;
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!address || !VirtualQuery(reinterpret_cast<void*>(address), &memory, sizeof memory) ||
+            memory.State != MEM_COMMIT ||
+            !(memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            return nullptr;
+        HMODULE owner{};
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(address), &owner) &&
+            owner)
+            return owner;
+        if (!ReadBytes(reinterpret_cast<void*>(address), bytes.data(), bytes.size()))
+            return nullptr;
+    }
+    return nullptr;
+}
+bool SharedMenuEvent(NativeProfile const& candidate) noexcept {
+    auto address = candidate.Address(kMenuEventEntry);
+    auto owner = address ? ForeignHookOwner(address) : nullptr;
+    return owner && reinterpret_cast<std::uintptr_t>(owner) != candidate.Base() &&
+           candidate.CodeMatches(static_cast<std::uint32_t>(address - candidate.Base()) + 5, 27);
+}
+bool AcceptSharedEntry(NativeProfile const& candidate, EntryGuard const& guard) noexcept {
+    if (guard.rva == ResolveNativeRva(candidate.Build(), kMenuEventEntry))
+        return SharedMenuEvent(candidate);
+    return AcceptSharedHudEntry(candidate, guard);
+}
 bool LoadedHudPending() noexcept {
     // The source-audited companion publishes bit 4 only after all four HUD
     // detours and their snapshots exist. An earlier pristine game snapshot
@@ -467,7 +515,7 @@ bool InitializeBridgeProfile(NativeProfile& target, void* module, ProfileDiagnos
     bool reported{};
     for (;;) {
         sharedHudPending = false;
-        if (target.Initialize(module, &diagnostic, AcceptSharedHudEntry)) {
+        if (target.Initialize(module, &diagnostic, AcceptSharedEntry)) {
             if (target.Build() != GameBuild::V52 || !LoadedHudPending())
                 return true;
             target.Reset();
@@ -595,12 +643,13 @@ bool ownsInput(void* s) {
     return o.eligible && o.foreground && o.identity == reinterpret_cast<std::uintptr_t>(s) &&
            ui::blocksGameInput();
 }
+thread_local HeldPresses heldEvents;
 void downHook(void* s, unsigned id, char f) {
-    if (!ownsInput(s))
+    if (heldEvents.pass(id, true, ownsInput(s)))
         forward(s, id, f, true);
 }
 void upHook(void* s, unsigned id, char f) {
-    if (!ownsInput(s))
+    if (heldEvents.pass(id, false, ownsInput(s)))
         forward(s, id, f, false);
 }
 unsigned controllerHook(void* controller, void const* event) {
@@ -692,10 +741,17 @@ bool installNativeBridge() {
     for (auto r : rvas)
         if (!profile->Entry(profile->Address(r)) &&
             !(mouse && mouseStatus == 3 && (r == 0x48560A0 || r == 0x48560B0) &&
-              KnownJump(profile->Address(r), mouse))) {
+              KnownJump(profile->Address(r), mouse)) &&
+            !(r == kMenuEventEntry && SharedMenuEvent(*profile))) {
             log::error("Local bridge refused changed hook at {:x}", r);
             return false;
         }
+    if (auto other = ForeignHookOwner(profile->Address(kMenuEventEntry))) {
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(other, path, MAX_PATH);
+        log::info("Menu events are also hooked by {}; both stay active",
+                  std::filesystem::path(path).filename().string());
+    }
     auto status = MH_Initialize();
     if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED)
         return false;
